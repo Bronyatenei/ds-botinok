@@ -3,6 +3,7 @@ import os
 import re
 import time
 from datetime import datetime
+from pathlib import Path
 
 import aiohttp
 import aiosqlite
@@ -23,6 +24,7 @@ OFFLINE_GRACE = 2 * 30        # сколько ждать переподключ
 PROFILE_REFRESH = 10 * 60     # как часто обновлять ники/аватарки по id (сек)
 DEFAULT_COLOR = 0x9146FF      # фирменный фиолетовый Twitch
 DB_PATH = os.getenv("DB_PATH", "/data/bot.db")
+READY_PATH = Path("/tmp/ds-botinok.ready")
 
 log = logging.getLogger("twitch-bot")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -155,6 +157,7 @@ class TwitchBot(discord.Client):
         self._last_dead_poll = 0.0       # когда в последний раз проверяли не-эфирных
 
     async def setup_hook(self):
+        READY_PATH.unlink(missing_ok=True)
         self.db = await aiosqlite.connect(DB_PATH)
         self.db.row_factory = aiosqlite.Row
         await self.db.executescript(
@@ -213,8 +216,11 @@ class TwitchBot(discord.Client):
             await self.tree.sync()
             log.info("Slash-commands синхронизированы глобально (SYNC_COMMANDS=1)")
         self.poll.start()
+        self.health.start()
 
     async def close(self):
+        self.health.cancel()
+        READY_PATH.unlink(missing_ok=True)
         self.poll.cancel()
         await self.twitch.close()
         if self.db:
@@ -223,6 +229,19 @@ class TwitchBot(discord.Client):
 
     async def on_ready(self):
         log.info("Logged in as %s", self.user)
+
+    async def on_disconnect(self):
+        READY_PATH.unlink(missing_ok=True)
+
+    @tasks.loop(seconds=10)
+    async def health(self):
+        # Не открываем HTTP-порт: kubelet проверяет свежесть локального маркера.
+        if self.is_ready() and self.db is not None and self.poll.is_running() and not self.poll.failed():
+            async with self.db.execute("SELECT 1") as cursor:
+                await cursor.fetchone()
+            READY_PATH.write_text(str(time.time()))
+        else:
+            READY_PATH.unlink(missing_ok=True)
 
     async def on_guild_remove(self, guild: discord.Guild):
         for table in ("guilds", "streamers", "live_notifications"):

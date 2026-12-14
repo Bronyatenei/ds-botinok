@@ -53,3 +53,46 @@ Workflow собирает образ `ghcr.io/bronyatenei/ds-botinok:<commit-sha
 ## Требования к серверу
 
 На сервере должны быть k3s/Kubernetes, рабочий kubeconfig для `SERVER_USER`, StorageClass для PVC и доступ контейнеров к DNS и HTTPS. Ingress, сертификат и DNS-запись для этого бота не нужны.
+
+## Диагностика и проверка после деплоя
+
+Workflow `Diagnose ds-botinok on k3s` запускается вручную из Actions и показывает Pods, PVC, ReplicaSets, namespace events и логи. Он не читает значения Kubernetes Secrets.
+
+Основной workflow ждёт готовности Discord, а не только запуска контейнера: бот обновляет локальный readiness-маркер при готовом Discord Gateway, доступной БД и работающем poll-loop. Затем workflow запускает `scripts/smoke-test.py` внутри контейнера. Проверяются SQLite `quick_check`, Discord REST, наличие глобальных `/twitch` команд и Twitch Helix API. Токены не выводятся. Отсутствие глобальных команд даёт предупреждение: это может быть нормальным, если используются guild-команды.
+
+Проверки вручную на сервере:
+
+```bash
+export KUBECONFIG="$HOME/.kube/config"
+kubectl -n ds-botinok get pods,pvc
+kubectl -n ds-botinok logs deployment/ds-botinok --tail=100
+kubectl -n ds-botinok get events --sort-by=.lastTimestamp
+# Из локальной копии репозитория на сервере:
+kubectl -n ds-botinok exec -i deployment/ds-botinok -- python - < scripts/smoke-test.py
+```
+
+Если `kubectl` работает только с root/k3s, используй эквивалент `sudo k3s kubectl ...`.
+
+### Проверка в Discord
+
+1. Не запускай одновременно прежнюю локальную копию того же бота.
+2. Убедись, что бот онлайн и доступен `/twitch list` (команды требуют Manage Server/Manage Guild по умолчанию).
+3. Установи тестовый канал командой `/twitch channel`.
+4. Добавь тестового стримера через `/twitch add`.
+5. Для уже идущего эфира уведомление должно появиться после успешного цикла polling, обычно в пределах примерно 30 секунд. API/сеть могут увеличить задержку.
+6. Измени название или игру эфира: embed должен обновиться.
+7. После завершения эфира сообщение меняется на «закончил стрим» после первого обнаружения оффлайна и `OFFLINE_GRACE=60` секунд (плюс дискретность polling и сетевые задержки).
+8. При настройке `/twitch liverole` проверь выдачу и снятие роли на тестовом участнике.
+9. Для проверки сохранности данных перезапусти Deployment, затем снова вызови `/twitch list`. В этот момент активные уведомления могут быть кратко недоступны.
+
+### Kyverno allowlist
+
+В установленном `zero-trust-baseline` ранее разрешались только `zero-trust*` и `twitch-alarm-server*`. Скрипт `scripts/allow-bot-image.py` формирует guarded JSON Patch: добавляет `ghcr.io/bronyatenei/ds-botinok:` и `ghcr.io/bronyatenei/ds-botinok@sha256:` **только для namespace `ds-botinok`**. Политика остаётся Enforce; проверки non-root, ресурсов и запрета latest не отключаются. Требуется право patch на ClusterPolicy; скрипт не повышает привилегии и отказывается перезаписывать неожиданно изменённое правило.
+
+Перед первой правкой сохраняется резервная копия политики в `~/.local/state/ds-botinok/` на сервере. Повторное применение исходного файла политики из `zero-trust` уберёт добавленное разрешение; эту точечную правку следует также учитывать при дальнейшем обслуживании исходного security-контура.
+
+### Дополнительные параметры
+
+`SERVER_KNOWN_HOSTS` — необязательный, но рекомендуемый GitHub Secret с заранее проверенным SSH host key сервера в формате known_hosts. Без него workflow сохраняет прежний first-use `ssh-keyscan`, что не защищает первое подключение от MITM.
+
+`SYNC_COMMANDS` можно хранить как обычную Actions Variable или как Secret: workflow поддерживает оба варианта, Variable имеет приоритет. Эта проверка уже была в приложенном исходном коде бота; для отсутствующего значения используется `false`.

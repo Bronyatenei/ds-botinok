@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ds-botinok-production
+  cancel-in-progress: false
+
 permissions:
   contents: read
   packages: write
@@ -17,8 +21,13 @@ jobs:
   security:
     name: Security checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Python and shell syntax
+        run: |
+          python3 -m py_compile bot.py scripts/smoke-test.py scripts/allow-bot-image.py
+          bash -n scripts/deploy-remote.sh
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@master
         with:
@@ -44,6 +53,7 @@ jobs:
     name: Build, push and deploy
     needs: security
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Log in to GHCR
@@ -53,7 +63,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build image
-        run: docker build --tag "$IMAGE:${GITHUB_SHA}" .
+        run: docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --tag "$IMAGE:${GITHUB_SHA}" .
       - name: Scan image
         uses: aquasecurity/trivy-action@master
         with:
@@ -68,42 +78,56 @@ jobs:
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
-      - name: Deploy to k3s
+      - name: Deploy and verify on k3s
         env:
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
-          SYNC_COMMANDS: ${{ secrets.SYNC_COMMANDS }}
+          SYNC_COMMANDS: ${{ vars.SYNC_COMMANDS || secrets.SYNC_COMMANDS || 'false' }}
           GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
           GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
         run: |
           set -euo pipefail
+          umask 077
+          for name in SERVER_HOST SERVER_USER DISCORD_TOKEN TWITCH_CLIENT_ID TWITCH_CLIENT_SECRET GHCR_USERNAME GHCR_PULL_TOKEN; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing required secret: $name"; exit 1; }
+          done
           install -m 700 -d ~/.ssh
-          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+          if [[ -n "$SERVER_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$SERVER_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo '::warning::SERVER_KNOWN_HOSTS is not set; using first-use ssh-keyscan. Pin a verified host key for future deployments.'
+            ssh-keyscan -T 15 -H "$SERVER_HOST" > ~/.ssh/known_hosts
+          fi
+          local_dir=$(mktemp -d)
+          remote_dir=''
+          target="$SERVER_USER@$SERVER_HOST"
+          cleanup() {
+            rm -rf -- "$local_dir"
+            if [[ -n "$remote_dir" ]]; then
+              ssh -o BatchMode=yes -o ConnectTimeout=20 "$target" "rm -rf -- '$remote_dir'" || true
+            fi
+          }
+          trap cleanup EXIT
           sed -i "s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g" deploy/k8s/deployment.yaml
-          tar czf /tmp/ds-botinok-k8s.tgz deploy/k8s
-          scp /tmp/ds-botinok-k8s.tgz "$SERVER_USER@$SERVER_HOST:/tmp/"
-          ssh "$SERVER_USER@$SERVER_HOST" 'set -eu
-            rm -rf /tmp/ds-botinok-k8s
-            mkdir -p /tmp/ds-botinok-k8s
-            tar xzf /tmp/ds-botinok-k8s.tgz -C /tmp/ds-botinok-k8s
-            export KUBECONFIG="$HOME/.kube/config"
-            kubectl apply -f /tmp/ds-botinok-k8s/deploy/k8s/namespace.yaml
-          '
-          printf '%s\n' \
-            "DISCORD_TOKEN=$DISCORD_TOKEN" \
-            "TWITCH_CLIENT_ID=$TWITCH_CLIENT_ID" \
-            "TWITCH_CLIENT_SECRET=$TWITCH_CLIENT_SECRET" \
-            "SYNC_COMMANDS=${SYNC_COMMANDS:-false}" \
-            > /tmp/ds-botinok.env
-          scp /tmp/ds-botinok.env "$SERVER_USER@$SERVER_HOST:/tmp/"
-          ssh "$SERVER_USER@$SERVER_HOST" "set -eu
-            export KUBECONFIG=\"\$HOME/.kube/config\"
-            kubectl -n $NAMESPACE create secret generic ds-botinok-secrets --from-env-file=/tmp/ds-botinok.env --dry-run=client -o yaml | kubectl apply -f -
-            kubectl -n $NAMESPACE create secret docker-registry ghcr-pull-secret --docker-server=ghcr.io --docker-username=\"$GHCR_USERNAME\" --docker-password=\"$GHCR_PULL_TOKEN\" --dry-run=client -o yaml | kubectl apply -f -
-            rm -f /tmp/ds-botinok.env /tmp/ds-botinok-k8s.tgz
-            kubectl -n $NAMESPACE apply -f /tmp/ds-botinok-k8s/deploy/k8s/deployment.yaml -f /tmp/ds-botinok-k8s/deploy/k8s/network-policy.yaml
-            kubectl -n $NAMESPACE rollout status deployment/ds-botinok --timeout=180s
-          "
+          tar czf "$local_dir/bundle.tgz" deploy/k8s scripts
+          python3 - "$local_dir/secrets.json" <<'PY'
+          import base64, json, os, sys
+          names = ('DISCORD_TOKEN', 'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'SYNC_COMMANDS')
+          values = {key: os.environ[key] for key in names}
+          assert values['SYNC_COMMANDS'].lower() in ('1', '0', 'true', 'false', 'yes', 'no'), 'Invalid SYNC_COMMANDS'
+          config = {'auths': {'ghcr.io': {'auth': base64.b64encode((os.environ['GHCR_USERNAME'] + ':' + os.environ['GHCR_PULL_TOKEN']).encode()).decode()}}}
+          items = [
+              {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ds-botinok-secrets', 'namespace': 'ds-botinok'}, 'type': 'Opaque', 'stringData': values},
+              {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ghcr-pull-secret', 'namespace': 'ds-botinok'}, 'type': 'kubernetes.io/dockerconfigjson', 'data': {'.dockerconfigjson': base64.b64encode(json.dumps(config).encode()).decode()}},
+          ]
+          with open(sys.argv[1], 'w') as file:
+              json.dump({'apiVersion': 'v1', 'kind': 'List', 'items': items}, file)
+          PY
+          remote_dir=$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$target" 'umask 077; mktemp -d /tmp/ds-botinok.XXXXXXXXXX')
+          [[ "$remote_dir" =~ ^/tmp/ds-botinok\.[a-zA-Z0-9]+$ ]] || { echo 'Invalid remote staging path'; exit 1; }
+          scp "$local_dir/bundle.tgz" "$local_dir/secrets.json" "$target:$remote_dir/"
+          ssh -o BatchMode=yes -o ConnectTimeout=20 "$target" "bash -s -- '$remote_dir'" < scripts/deploy-remote.sh
