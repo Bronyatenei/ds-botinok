@@ -275,7 +275,7 @@ app.get('/healthz', async (_req, res) => { try { await pool.query('SELECT 1'); r
 async function start() {
   await migrate();
   if (!isProd) { const vite = await createViteServer({ root, server: { middlewareMode: true }, appType: 'spa' }); app.use(vite.middlewares); }
-  else { app.use(express.static(path.join(root, 'dist'), { index: false })); app.get('*', (_req, res) => res.sendFile(path.join(root, 'dist/index.html'))); }
+  else { app.use(express.static(path.join(root, 'dist'), { index: false })); app.use((_req, res) => res.sendFile(path.join(root, 'dist/index.html'))); }
   app.listen(PORT, '0.0.0.0', () => console.log(`dsboard listening on ${PORT}`));
 }
 start().catch((error) => { console.error('startup failed', error.message); process.exit(1); });
