@@ -1,2 +1,2 @@
-FROM mysql:8.4.13
+FROM mysql:8.4.13.1
 USER 999
