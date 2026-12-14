@@ -4,7 +4,7 @@ import sys
 
 EXPECTED = "{{ starts_with(element.image, 'ghcr.io/bronyatenei/zero-trust') || starts_with(element.image, 'ghcr.io/bronyatenei/twitch-alarm-server') }}"
 OLD_ADDITION = "(request.object.metadata.namespace == 'ds-botinok' && (starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok@sha256:')))"
-ADDITION = "(request.object.metadata.namespace == 'ds-botinok' && (starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok@sha256:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard@sha256:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard-db:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard-db@sha256:')))"
+ADDITION = "(request.object.metadata.namespace == 'ds-botinok' && (starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok@sha256:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard@sha256:')))"
 OLD_UPDATED = '{{ ' + EXPECTED[3:-3] + ' || ' + OLD_ADDITION + ' }}'
 UPDATED = '{{ ' + EXPECTED[3:-3] + ' || ' + ADDITION + ' }}'
 

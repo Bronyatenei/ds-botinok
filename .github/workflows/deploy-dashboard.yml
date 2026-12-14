@@ -22,7 +22,8 @@ permissions:
 
 env:
   DASHBOARD_IMAGE: ghcr.io/bronyatenei/ds-botinok-dashboard
-  DASHBOARD_DB_IMAGE: ghcr.io/bronyatenei/ds-botinok-dashboard-db
+  DASHBOARD_DB_IMAGE: ghcr.io/bronyatenei/ds-botinok-dashboard
+  DASHBOARD_DB_TAG: db-${{ github.sha }}
 
 jobs:
   security:
@@ -69,7 +70,7 @@ jobs:
       - name: Build dashboard image
         run: docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --tag "$DASHBOARD_IMAGE:${GITHUB_SHA}" dashboard
       - name: Build database image
-        run: docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --tag "$DASHBOARD_DB_IMAGE:${GITHUB_SHA}" dashboard-db
+        run: docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --tag "$DASHBOARD_DB_IMAGE:$DASHBOARD_DB_TAG" dashboard-db
       - name: Scan dashboard image
         uses: aquasecurity/trivy-action@master
         with:
@@ -81,7 +82,7 @@ jobs:
       - name: Scan database image
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ env.DASHBOARD_DB_IMAGE }}:${{ github.sha }}
+          image-ref: ${{ env.DASHBOARD_DB_IMAGE }}:db-${{ github.sha }}
           format: table
           severity: CRITICAL,HIGH
           exit-code: '1'
@@ -89,7 +90,7 @@ jobs:
       - name: Push images
         run: |
           docker push "$DASHBOARD_IMAGE:${GITHUB_SHA}"
-          docker push "$DASHBOARD_DB_IMAGE:${GITHUB_SHA}"
+          docker push "$DASHBOARD_DB_IMAGE:$DASHBOARD_DB_TAG"
       - name: Configure SSH
         uses: webfactory/ssh-agent@v0.9.0
         with:
@@ -135,7 +136,7 @@ jobs:
             fi
           }
           trap cleanup EXIT
-          sed -i "s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g" deploy/k8s/dashboard.yaml
+          sed -i "s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g; s|DB_IMAGE_TAG_PLACEHOLDER|$DASHBOARD_DB_TAG|g" deploy/k8s/dashboard.yaml
           tar czf "$local_dir/bundle.tgz" deploy/k8s/dashboard.yaml deploy/k8s/namespace.yaml scripts/allow-bot-image.py scripts/deploy-dashboard-remote.sh
           python3 - "$local_dir/secrets.json" <<'PY'
           import base64, json, os, sys

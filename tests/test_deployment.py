@@ -48,7 +48,7 @@ class PolicyTests(unittest.TestCase):
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok:abc', True),
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok@sha256:abc', True),
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-dashboard:abc', True),
-            ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-dashboard-db:abc', True),
+            ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-dashboard:db-abc', True),
             ('other', 'ghcr.io/bronyatenei/ds-botinok:abc', False),
             ('other', 'ghcr.io/bronyatenei/ds-botinok-dashboard:abc', False),
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-evil:abc', False),
