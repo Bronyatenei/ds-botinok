@@ -1,0 +1,175 @@
+name: Build and deploy dashboard
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dashboard/**'
+      - 'dashboard-db/**'
+      - 'deploy/k8s/dashboard.yaml'
+      - 'scripts/allow-bot-image.py'
+      - 'scripts/deploy-dashboard-remote.sh'
+      - '.github/workflows/deploy-dashboard.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ds-botinok-dashboard-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DASHBOARD_IMAGE: ghcr.io/bronyatenei/ds-botinok-dashboard
+  DASHBOARD_DB_IMAGE: ghcr.io/bronyatenei/ds-botinok-dashboard-db
+
+jobs:
+  security:
+    name: Dashboard security and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dashboard dependencies
+        run: |
+          corepack enable
+          pnpm --dir dashboard install --frozen-lockfile
+      - name: Dashboard tests and build
+        run: |
+          pnpm --dir dashboard test
+          pnpm --dir dashboard build
+      - name: Validate Python and shell syntax
+        run: |
+          python3 -m py_compile scripts/allow-bot-image.py
+          bash -n scripts/deploy-dashboard-remote.sh
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+
+  build-and-deploy:
+    name: Build, push and deploy dashboard
+    needs: security
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build dashboard image
+        run: docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --tag "$DASHBOARD_IMAGE:${GITHUB_SHA}" dashboard
+      - name: Build database image
+        run: docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --tag "$DASHBOARD_DB_IMAGE:${GITHUB_SHA}" dashboard-db
+      - name: Scan dashboard image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.DASHBOARD_IMAGE }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+      - name: Scan database image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.DASHBOARD_DB_IMAGE }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+      - name: Push images
+        run: |
+          docker push "$DASHBOARD_IMAGE:${GITHUB_SHA}"
+          docker push "$DASHBOARD_DB_IMAGE:${GITHUB_SHA}"
+      - name: Configure SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
+      - name: Deploy dashboard and verify on k3s
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          DISCORD_OAUTH_CLIENT_ID: ${{ secrets.DISCORD_OAUTH_CLIENT_ID }}
+          DISCORD_OAUTH_CLIENT_SECRET: ${{ secrets.DISCORD_OAUTH_CLIENT_SECRET }}
+          DASHBOARD_API_TOKEN: ${{ secrets.DASHBOARD_API_TOKEN }}
+          DASHBOARD_SESSION_SECRET: ${{ secrets.DASHBOARD_SESSION_SECRET }}
+          DASHBOARD_DB_PASSWORD: ${{ secrets.DASHBOARD_DB_PASSWORD }}
+          DASHBOARD_DB_ROOT_PASSWORD: ${{ secrets.DASHBOARD_DB_ROOT_PASSWORD }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in SERVER_HOST SERVER_USER DISCORD_TOKEN TWITCH_CLIENT_ID TWITCH_CLIENT_SECRET DISCORD_OAUTH_CLIENT_ID DISCORD_OAUTH_CLIENT_SECRET DASHBOARD_API_TOKEN DASHBOARD_SESSION_SECRET DASHBOARD_DB_PASSWORD DASHBOARD_DB_ROOT_PASSWORD GHCR_USERNAME GHCR_PULL_TOKEN; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing required secret: $name"; exit 1; }
+          done
+          [[ "$DASHBOARD_DB_PASSWORD" =~ ^[A-Za-z0-9]{24,}$ ]] || { echo '::error::DASHBOARD_DB_PASSWORD must be at least 24 alphanumeric characters'; exit 1; }
+          [[ "$DASHBOARD_DB_ROOT_PASSWORD" =~ ^[A-Za-z0-9]{24,}$ ]] || { echo '::error::DASHBOARD_DB_ROOT_PASSWORD must be at least 24 alphanumeric characters'; exit 1; }
+          install -m 700 -d ~/.ssh
+          if [[ -n "$SERVER_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$SERVER_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo '::warning::SERVER_KNOWN_HOSTS is not set; using first-use ssh-keyscan. Pin a verified host key for future deployments.'
+            ssh-keyscan -T 15 -H "$SERVER_HOST" > ~/.ssh/known_hosts
+          fi
+          local_dir=$(mktemp -d)
+          remote_dir=''
+          target="$SERVER_USER@$SERVER_HOST"
+          cleanup() {
+            rm -rf -- "$local_dir"
+            if [[ -n "$remote_dir" ]]; then
+              ssh -o BatchMode=yes -o ConnectTimeout=20 "$target" "rm -rf -- '$remote_dir'" || true
+            fi
+          }
+          trap cleanup EXIT
+          sed -i "s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g" deploy/k8s/dashboard.yaml
+          tar czf "$local_dir/bundle.tgz" deploy/k8s/dashboard.yaml deploy/k8s/namespace.yaml scripts/allow-bot-image.py scripts/deploy-dashboard-remote.sh
+          python3 - "$local_dir/secrets.json" <<'PY'
+          import base64, json, os, sys
+          values = {
+              'NODE_ENV': 'production',
+              'PORT': '3000',
+              'DATABASE_URL': f"mysql://dsdashboard:{os.environ['DASHBOARD_DB_PASSWORD']}@ds-botinok-dashboard-db:3306/dsdashboard",
+              'PUBLIC_BASE_URL': 'https://ds-botinok-dashboard.bronyatenei.site',
+              'DISCORD_REDIRECT_URI': 'https://ds-botinok-dashboard.bronyatenei.site/api/auth/discord/callback',
+              'COOKIE_SECURE': 'true',
+              'DISCORD_OAUTH_CLIENT_ID': os.environ['DISCORD_OAUTH_CLIENT_ID'],
+              'DISCORD_OAUTH_CLIENT_SECRET': os.environ['DISCORD_OAUTH_CLIENT_SECRET'],
+              'DISCORD_BOT_TOKEN': os.environ['DISCORD_TOKEN'],
+              'DASHBOARD_API_TOKEN': os.environ['DASHBOARD_API_TOKEN'],
+              'DASHBOARD_SESSION_SECRET': os.environ['DASHBOARD_SESSION_SECRET'],
+              'TWITCH_CLIENT_ID': os.environ['TWITCH_CLIENT_ID'],
+              'TWITCH_CLIENT_SECRET': os.environ['TWITCH_CLIENT_SECRET'],
+          }
+          db_values = {
+              'MYSQL_DATABASE': 'dsdashboard',
+              'MYSQL_USER': 'dsdashboard',
+              'MYSQL_PASSWORD': os.environ['DASHBOARD_DB_PASSWORD'],
+              'MYSQL_ROOT_PASSWORD': os.environ['DASHBOARD_DB_ROOT_PASSWORD'],
+          }
+          config = {'auths': {'ghcr.io': {'auth': base64.b64encode((os.environ['GHCR_USERNAME'] + ':' + os.environ['GHCR_PULL_TOKEN']).encode()).decode()}}}
+          items = [
+              {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ds-botinok-dashboard-secrets', 'namespace': 'ds-botinok'}, 'type': 'Opaque', 'stringData': values},
+              {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ds-botinok-dashboard-db-secrets', 'namespace': 'ds-botinok'}, 'type': 'Opaque', 'stringData': db_values},
+              {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'ghcr-pull-secret', 'namespace': 'ds-botinok'}, 'type': 'kubernetes.io/dockerconfigjson', 'data': {'.dockerconfigjson': base64.b64encode(json.dumps(config).encode()).decode()}},
+          ]
+          with open(sys.argv[1], 'w') as file:
+              json.dump({'apiVersion': 'v1', 'kind': 'List', 'items': items}, file)
+          PY
+          remote_dir=$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$target" 'umask 077; mktemp -d /tmp/ds-botinok.XXXXXXXXXX')
+          [[ "$remote_dir" =~ ^/tmp/ds-botinok\.[a-zA-Z0-9]+$ ]] || { echo 'Invalid remote staging path'; exit 1; }
+          scp "$local_dir/bundle.tgz" "$local_dir/secrets.json" "$target:$remote_dir/"
+          ssh -o BatchMode=yes -o ConnectTimeout=20 "$target" "bash -s -- '$remote_dir'" < scripts/deploy-dashboard-remote.sh

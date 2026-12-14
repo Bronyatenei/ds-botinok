@@ -3,7 +3,9 @@ import json
 import sys
 
 EXPECTED = "{{ starts_with(element.image, 'ghcr.io/bronyatenei/zero-trust') || starts_with(element.image, 'ghcr.io/bronyatenei/twitch-alarm-server') }}"
-ADDITION = "(request.object.metadata.namespace == 'ds-botinok' && (starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok@sha256:')))"
+OLD_ADDITION = "(request.object.metadata.namespace == 'ds-botinok' && (starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok@sha256:')))"
+ADDITION = "(request.object.metadata.namespace == 'ds-botinok' && (starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok@sha256:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard@sha256:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard-db:') || starts_with(element.image, 'ghcr.io/bronyatenei/ds-botinok-dashboard-db@sha256:')))"
+OLD_UPDATED = '{{ ' + EXPECTED[3:-3] + ' || ' + OLD_ADDITION + ' }}'
 UPDATED = '{{ ' + EXPECTED[3:-3] + ' || ' + ADDITION + ' }}'
 
 
@@ -16,14 +18,19 @@ def make_patch(policy):
     assert len(foreach) == 1 and foreach[0]['list'] == 'request.object.spec.containers[]', 'Unexpected foreach layout'
     conditions = foreach[0]['deny']['conditions']['any']
     assert len(conditions) == 1 and conditions[0]['operator'] == 'Equals' and conditions[0]['value'] is False, 'Unexpected condition'
+    path = f'/spec/rules/{index}/validate/foreach/0/deny/conditions/any/0/key'
     current = conditions[0]['key']
     if current == UPDATED:
         return []
-    assert current == EXPECTED, 'Policy changed: review live rule manually; refusing to overwrite'
-    path = f'/spec/rules/{index}/validate/foreach/0/deny/conditions/any/0/key'
+    if current == EXPECTED:
+        expected_current = EXPECTED
+    elif current == OLD_UPDATED:
+        expected_current = OLD_UPDATED
+    else:
+        raise AssertionError('Policy changed: review live rule manually; refusing to overwrite')
     return [
         {'op': 'test', 'path': '/metadata/resourceVersion', 'value': policy['metadata']['resourceVersion']},
-        {'op': 'test', 'path': path, 'value': EXPECTED},
+        {'op': 'test', 'path': path, 'value': expected_current},
         {'op': 'replace', 'path': path, 'value': UPDATED},
     ]
 

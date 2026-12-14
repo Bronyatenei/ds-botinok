@@ -1,0 +1,113 @@
+# Self-hosted dashboard
+
+Production dashboard не зависит от WebDev hosting. Он разворачивается в k3s в namespace `ds-botinok`:
+
+```text
+Browser -> Traefik -> ds-botinok-dashboard Service -> Node/Express dashboard -> MySQL ClusterIP
+                                      |
+                                      +-> Discord OAuth2 / Discord REST / Twitch Helix
+
+Discord/Twitch bot -> исходящий HTTPS GET /api/bot/config
+```
+
+Production hostname:
+
+```text
+https://ds-botinok-dashboard.bronyatenei.site
+```
+
+## DNS
+
+Сейчас `ds-botinok-dashboard.bronyatenei.site` уже резолвится на `201.24.125.118`, как и основной домен. Если это wildcard/A record, отдельную DNS-запись добавлять не нужно. Если DNS-панель не использует wildcard, создайте запись:
+
+```text
+Type: A
+Name: ds-botinok-dashboard
+Value: 201.24.125.118
+```
+
+CNAME на `bronyatenei.site` также допустим, если DNS-провайдер предпочитает CNAME для поддоменов. Не создавайте одновременно A и CNAME для одного имени.
+
+## Discord OAuth2
+
+В Discord Developer Portal → Application → OAuth2 → Redirects добавьте точно:
+
+```text
+https://ds-botinok-dashboard.bronyatenei.site/api/auth/discord/callback
+```
+
+В production workflow этот URL и `PUBLIC_BASE_URL` уже задаются серверной конфигурацией. Preview/WebDev URL для production не используется.
+
+## GitHub Actions secrets
+
+Существующие secrets сохраняются: `SERVER_HOST`, `SERVER_USER`, `SERVER_SSH_KEY`, `SERVER_KNOWN_HOSTS` (рекомендуется), `GHCR_USERNAME`, `GHCR_PULL_TOKEN`, `DISCORD_TOKEN`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`.
+
+Добавьте новые repository secrets:
+
+- `DISCORD_OAUTH_CLIENT_ID` — Discord OAuth application Client ID;
+- `DISCORD_OAUTH_CLIENT_SECRET` — Discord OAuth application Client Secret;
+- `DASHBOARD_API_TOKEN` — тот же bearer-токен, который передаётся боту;
+- `DASHBOARD_SESSION_SECRET` — новый отдельный случайный секрет, не повторять другие токены;
+- `DASHBOARD_DB_PASSWORD` — случайная ASCII-строка длиной не менее 24 символов;
+- `DASHBOARD_DB_ROOT_PASSWORD` — другая случайная ASCII-строка длиной не менее 24 символов.
+
+Для паролей удобно использовать локально:
+
+```bash
+python3 -c "import secrets,string; print(''.join(secrets.choice(string.ascii_letters+string.digits) for _ in range(32)))"
+```
+
+Запустите команду два раза. Значения не вставляйте в Git, YAML или чат.
+
+## Deployment
+
+После добавления secrets запустите GitHub Actions → `Build and deploy dashboard` → `Run workflow` → `main`.
+
+Workflow:
+
+1. тестирует dashboard и собирает Vite bundle;
+2. сканирует исходники Trivy;
+3. собирает dashboard image и pinned MySQL image;
+4. сканирует оба image;
+5. отправляет их в GHCR;
+6. обновляет namespace Secret без вывода значений;
+7. при необходимости guarded-патчем добавляет оба image в Kyverno allowlist только для `ds-botinok`;
+8. создаёт Deployment, Service, PVC, NetworkPolicies и Traefik Ingress;
+9. ждёт MySQL и dashboard rollout;
+10. проверяет `/healthz` изнутри pod.
+
+Перед deployment remote script проверяет наличие:
+
+```text
+IngressClass traefik
+ClusterIssuer letsencrypt-prod
+```
+
+После успешного rollout cert-manager должен выпустить сертификат для `ds-botinok-dashboard.bronyatenei.site`.
+
+## Bot sync
+
+После первого успешного dashboard deployment добавьте repository variable:
+
+```text
+DASHBOARD_API_URL=https://ds-botinok-dashboard.bronyatenei.site
+```
+
+Затем запустите обычный `Build and deploy Discord bot`, чтобы Kubernetes Secret бота получил URL и уже добавленный `DASHBOARD_API_TOKEN`.
+
+Проверки:
+
+```bash
+kubectl -n ds-botinok get pods,pvc,ingress
+kubectl -n ds-botinok get certificate,certificaterequest,order,challenge
+kubectl -n ds-botinok logs deployment/ds-botinok-dashboard --tail=100
+kubectl -n ds-botinok logs deployment/ds-botinok-dashboard-db --tail=100
+```
+
+Сначала проверяйте:
+
+```bash
+curl -i https://ds-botinok-dashboard.bronyatenei.site/healthz
+```
+
+Ожидается HTTP 200 и JSON `{"ok":true,"service":"dsboard"}`.

@@ -33,6 +33,11 @@ class PolicyTests(unittest.TestCase):
     def test_idempotent(self):
         self.assertEqual(allow_image.make_patch(sample_policy(allow_image.UPDATED)), [])
 
+    def test_migrate_existing_bot_only_allowlist(self):
+        ops = allow_image.make_patch(sample_policy(allow_image.OLD_UPDATED))
+        self.assertEqual([op['op'] for op in ops], ['test', 'test', 'replace'])
+        self.assertEqual(ops[-1]['value'], allow_image.UPDATED)
+
     def test_refuse_changed_policy(self):
         with self.assertRaises(AssertionError):
             allow_image.make_patch(sample_policy('{{ true }}'))
@@ -42,7 +47,10 @@ class PolicyTests(unittest.TestCase):
         for namespace, image, expected in (
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok:abc', True),
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok@sha256:abc', True),
+            ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-dashboard:abc', True),
+            ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-dashboard-db:abc', True),
             ('other', 'ghcr.io/bronyatenei/ds-botinok:abc', False),
+            ('other', 'ghcr.io/bronyatenei/ds-botinok-dashboard:abc', False),
             ('ds-botinok', 'ghcr.io/bronyatenei/ds-botinok-evil:abc', False),
             ('ds-botinok', 'docker.io/evil/bot:abc', False),
             ('twitch-alarm', 'ghcr.io/bronyatenei/twitch-alarm-server:abc', True),

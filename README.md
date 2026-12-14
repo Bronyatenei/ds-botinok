@@ -47,6 +47,24 @@ Workflow собирает образ `ghcr.io/bronyatenei/ds-botinok:<commit-sha
 
 Опционально для dashboard sync задаётся Actions Variable `DASHBOARD_API_URL` (или Secret с тем же именем). Если URL или токен не заданы, бот продолжает работать со slash-командами без dashboard sync.
 
+## Self-hosted dashboard
+
+Dashboard разворачивается самостоятельно в том же k3s-кластере отдельными Deployment и Service, без WebDev custom-domain hosting. Production hostname: `ds-botinok-dashboard.bronyatenei.site`. Входящий трафик проходит через существующий Traefik Ingress, а база MySQL доступна только внутри namespace `ds-botinok`; бот по-прежнему не открывает inbound HTTP-порт.
+
+Для workflow `Build and deploy dashboard` нужны дополнительные GitHub Actions Secrets:
+
+- `DISCORD_OAUTH_CLIENT_ID` и `DISCORD_OAUTH_CLIENT_SECRET` — Discord OAuth2 application;
+- `DASHBOARD_SESSION_SECRET` — отдельный случайный секрет сессий;
+- `DASHBOARD_API_TOKEN` — тот же bearer-токен, который получает бот;
+- `DASHBOARD_DB_PASSWORD` — случайная строка минимум 24 символа, только ASCII-буквы и цифры;
+- `DASHBOARD_DB_ROOT_PASSWORD` — другой случайный пароль с теми же требованиями.
+
+В Discord OAuth2 Redirects должен быть добавлен точный URL:
+
+`https://ds-botinok-dashboard.bronyatenei.site/api/auth/discord/callback`
+
+DNS-поддомен должен указывать A-записью на тот же сервер, что и `bronyatenei.site`, либо CNAME на основной hostname. Manifest использует ClusterIssuer `letsencrypt-prod`; перед deployment проверь, что cert-manager и Traefik уже работают в k3s.
+
 Секреты приложения не коммитятся и создаются на сервере как Kubernetes Secret `ds-botinok-secrets`. База SQLite не находится в образе и сохраняется в PVC.
 
 ## Discord permissions

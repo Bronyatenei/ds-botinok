@@ -6,3 +6,5 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+dashboard/node_modules/
+dashboard/dist/
