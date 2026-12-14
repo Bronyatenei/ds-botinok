@@ -54,6 +54,25 @@ class PolicyTests(unittest.TestCase):
 
 
 class BotTests(unittest.IsolatedAsyncioTestCase):
+    def test_live_and_offline_embed_status_markers(self):
+        live_row = {
+            'display_name': 'Streamer',
+            'login': 'streamer',
+            'color': 0x9146FF,
+            'avatar': 'https://example.test/avatar.png',
+        }
+        stream = {'title': 'Live', 'started_at': '2026-12-14T10:00:00Z', 'game_name': 'Game'}
+        self.assertEqual(bot.live_embed(live_row, stream).title, '🟢 Streamer сейчас в эфире!')
+
+        offline_row = {
+            **live_row,
+            'offline_since': 120.0,
+            'n_started': 0.0,
+            'n_title': 'Live',
+            'n_game': 'Game',
+        }
+        self.assertEqual(bot.offline_embed(offline_row).title, '🔴 Streamer закончил стрим')
+
     async def test_health_marker(self):
         client = bot.TwitchBot()
         with tempfile.TemporaryDirectory() as directory:
@@ -85,6 +104,24 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(path) as database:
                 for table in ('guilds', 'streamers', 'live_notifications'):
                     self.assertEqual(database.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
+
+    async def test_dashboard_reconciliation_preserves_slash_rows(self):
+        client = bot.TwitchBot()
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'bot.db')
+            with patch.object(bot, 'DB_PATH', path), patch.object(bot, 'READY_PATH', Path(directory) / 'ready'), patch.object(client.twitch, 'start', new_callable=AsyncMock), patch.object(client.poll, 'start'), patch.object(client.health, 'start'):
+                await client.setup_hook()
+                await client.db.execute(
+                    "INSERT INTO streamers(guild_id,twitch_id,login,display_name,color) VALUES(?,?,?,?,?)",
+                    (1, '111', 'slash', 'Slash', bot.DEFAULT_COLOR),
+                )
+                await client.db.commit()
+                await client._reconcile_dashboard({'guilds': [{'guildId': '1', 'channelId': '222', 'streamers': [{'twitchId': '333', 'login': 'web', 'displayName': 'Web', 'color': 0x123456, 'channelId': '444', 'pingRoleId': '555', 'liveRoleId': '666', 'liveMemberId': '777'}]}]})
+                rows = await client.db.execute_fetchall('SELECT twitch_id,dashboard_managed FROM streamers WHERE guild_id=1 ORDER BY twitch_id')
+                self.assertEqual([(row[0], row[1]) for row in rows], [('111', 0), ('333', 1)])
+                guild = await client.db.execute_fetchall('SELECT channel_id FROM guilds WHERE guild_id=1')
+                self.assertEqual(guild[0][0], 222)
+                await client.db.close()
 
 
 if __name__ == '__main__':

@@ -43,12 +43,15 @@ Workflow собирает образ `ghcr.io/bronyatenei/ds-botinok:<commit-sha
 - `TWITCH_CLIENT_ID` — Client ID Twitch-приложения;
 - `TWITCH_CLIENT_SECRET` — Client Secret Twitch-приложения;
 - `SYNC_COMMANDS` — обычно `false`, временно `true` для регистрации команд.
+- `DASHBOARD_API_TOKEN` — тот же bearer-токен, что сохранён в WebDev Secrets dashboard; нужен только для исходящего sync-запроса;
+
+Опционально для dashboard sync задаётся Actions Variable `DASHBOARD_API_URL` (или Secret с тем же именем). Если URL или токен не заданы, бот продолжает работать со slash-командами без dashboard sync.
 
 Секреты приложения не коммитятся и создаются на сервере как Kubernetes Secret `ds-botinok-secrets`. База SQLite не находится в образе и сохраняется в PVC.
 
 ## Discord permissions
 
-Для обычных уведомлений боту нужны View Channel, Send Messages, Embed Links и Read Message History в целевых каналах. Для `/twitch liverole` дополнительно нужен Manage Roles, а роль бота должна находиться выше выдаваемой роли.
+Для обычных уведомлений боту нужны View Channel, Send Messages, Embed Links и Read Message History в целевых каналах. Для `/twitch liverole` и live-роли из dashboard дополнительно нужен Manage Roles, а роль бота должна находиться выше выдаваемой роли. Dashboard не открывает inbound-порт бота: он только делает исходящий HTTPS polling API.
 
 ## Требования к серверу
 

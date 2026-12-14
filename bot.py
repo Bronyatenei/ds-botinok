@@ -23,6 +23,9 @@ DEAD_POLL_INTERVAL = POLL_INTERVAL   # как часто проверять те
 OFFLINE_GRACE = 2 * 30        # сколько ждать переподключения перед "оффлайн" (сек)
 PROFILE_REFRESH = 10 * 60     # как часто обновлять ники/аватарки по id (сек)
 DEFAULT_COLOR = 0x9146FF      # фирменный фиолетовый Twitch
+DASHBOARD_API_URL = os.getenv("DASHBOARD_API_URL", "").rstrip("/")
+DASHBOARD_API_TOKEN = os.getenv("DASHBOARD_API_TOKEN", "")
+DASHBOARD_SYNC_INTERVAL = 60
 DB_PATH = os.getenv("DB_PATH", "/data/bot.db")
 READY_PATH = Path("/tmp/ds-botinok.ready")
 
@@ -116,7 +119,7 @@ def fmt_duration(seconds: float) -> str:
 
 def live_embed(row, stream: dict) -> discord.Embed:
     embed = discord.Embed(
-        title=f"{row['display_name']} сейчас в эфире!",
+        title=f"🟢 {row['display_name']} сейчас в эфире!",
         description=stream["title"] or "Без названия",
         url=f"https://twitch.tv/{row['login']}",
         color=row["color"],
@@ -131,7 +134,7 @@ def live_embed(row, stream: dict) -> discord.Embed:
 def offline_embed(row) -> discord.Embed:
     duration = (row["offline_since"] or time.time()) - row["n_started"]
     embed = discord.Embed(
-        title=f"{row['display_name']} закончил стрим",
+        title=f"🔴 {row['display_name']} закончил стрим",
         description=row["n_title"] or "Без названия",
         url=f"https://twitch.tv/{row['login']}",
         color=row["color"],
@@ -178,6 +181,7 @@ class TwitchBot(discord.Client):
                 ping_role_id   INTEGER,
                 live_role_id   INTEGER,
                 live_member_id INTEGER,
+                dashboard_managed INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (guild_id, twitch_id)
             );
             CREATE TABLE IF NOT EXISTS live_notifications (
@@ -202,6 +206,7 @@ class TwitchBot(discord.Client):
             "ALTER TABLE guilds ADD COLUMN live_role_id INTEGER",
             "ALTER TABLE streamers ADD COLUMN live_role_id INTEGER",
             "ALTER TABLE streamers ADD COLUMN live_member_id INTEGER",
+            "ALTER TABLE streamers ADD COLUMN dashboard_managed INTEGER NOT NULL DEFAULT 0",
         ):
             try:
                 await self.db.execute(stmt)
@@ -216,12 +221,17 @@ class TwitchBot(discord.Client):
             await self.tree.sync()
             log.info("Slash-commands синхронизированы глобально (SYNC_COMMANDS=1)")
         self.poll.start()
+        if DASHBOARD_API_URL and DASHBOARD_API_TOKEN:
+            self.dashboard_sync.start()
+        elif DASHBOARD_API_URL or DASHBOARD_API_TOKEN:
+            log.warning("Dashboard sync disabled: set both DASHBOARD_API_URL and DASHBOARD_API_TOKEN")
         self.health.start()
 
     async def close(self):
         self.health.cancel()
         READY_PATH.unlink(missing_ok=True)
         self.poll.cancel()
+        self.dashboard_sync.cancel()
         await self.twitch.close()
         if self.db:
             await self.db.close()
@@ -232,6 +242,90 @@ class TwitchBot(discord.Client):
 
     async def on_disconnect(self):
         READY_PATH.unlink(missing_ok=True)
+
+    @tasks.loop(seconds=DASHBOARD_SYNC_INTERVAL)
+    async def dashboard_sync(self):
+        """Pull dashboard settings; dashboard never needs an inbound bot port."""
+        try:
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with self.twitch.session.get(
+                f"{DASHBOARD_API_URL}/api/bot/config",
+                headers={"Authorization": f"Bearer {DASHBOARD_API_TOKEN}"},
+                timeout=timeout,
+            ) as response:
+                if response.status != 200:
+                    log.warning("Dashboard sync returned HTTP %s", response.status)
+                    return
+                payload = await response.json()
+            await self._reconcile_dashboard(payload)
+        except Exception:
+            log.exception("Dashboard sync failed; retaining last known configuration")
+
+    @dashboard_sync.before_loop
+    async def before_dashboard_sync(self):
+        await self.wait_until_ready()
+
+    async def _reconcile_dashboard(self, payload: dict):
+        guilds = payload.get("guilds")
+        if not isinstance(guilds, list) or len(guilds) > 1000:
+            raise ValueError("invalid dashboard payload")
+        seen: dict[int, set[str]] = {}
+        await self.db.execute("BEGIN")
+        try:
+            for guild in guilds:
+                guild_id = int(guild["guildId"])
+                channel_id = guild.get("channelId")
+                if channel_id is not None:
+                    channel_id = int(channel_id)
+                await self.db.execute(
+                    "INSERT INTO guilds(guild_id,channel_id) VALUES(?,?) "
+                    "ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id",
+                    (guild_id, channel_id),
+                )
+                streamers = guild.get("streamers", [])
+                if not isinstance(streamers, list) or len(streamers) > 100:
+                    raise ValueError("invalid dashboard streamers")
+                current: set[str] = set()
+                for streamer in streamers:
+                    twitch_id = str(streamer["twitchId"])
+                    if not twitch_id.isdigit() or len(twitch_id) > 32:
+                        raise ValueError("invalid dashboard twitch id")
+                    current.add(twitch_id)
+                    await self.db.execute(
+                        "INSERT INTO streamers(guild_id,twitch_id,login,display_name,avatar,color,"
+                        "channel_id,ping_role_id,live_role_id,live_member_id,dashboard_managed) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,1) ON CONFLICT(guild_id,twitch_id) DO UPDATE SET "
+                        "login=excluded.login,display_name=excluded.display_name,color=excluded.color,"
+                        "channel_id=excluded.channel_id,ping_role_id=excluded.ping_role_id,"
+                        "live_role_id=excluded.live_role_id,live_member_id=excluded.live_member_id,"
+                        "dashboard_managed=1",
+                        (
+                            guild_id, twitch_id, str(streamer["login"]).lower(),
+                            str(streamer.get("displayName") or streamer["login"]), None,
+                            int(streamer.get("color", DEFAULT_COLOR)),
+                            int(streamer["channelId"]) if streamer.get("channelId") else None,
+                            int(streamer["pingRoleId"]) if streamer.get("pingRoleId") else None,
+                            int(streamer["liveRoleId"]) if streamer.get("liveRoleId") else None,
+                            int(streamer["liveMemberId"]) if streamer.get("liveMemberId") else None,
+                        ),
+                    )
+                seen[guild_id] = current
+            for guild_id, ids in seen.items():
+                if ids:
+                    placeholders = ",".join("?" for _ in ids)
+                    await self.db.execute(
+                        f"DELETE FROM streamers WHERE guild_id=? AND dashboard_managed=1 "
+                        f"AND twitch_id NOT IN ({placeholders})",
+                        (guild_id, *ids),
+                    )
+                else:
+                    await self.db.execute(
+                        "DELETE FROM streamers WHERE guild_id=? AND dashboard_managed=1", (guild_id,)
+                    )
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
 
     @tasks.loop(seconds=10)
     async def health(self):

@@ -89,6 +89,8 @@ jobs:
           SYNC_COMMANDS: ${{ vars.SYNC_COMMANDS || secrets.SYNC_COMMANDS || 'false' }}
           GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
           GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          DASHBOARD_API_TOKEN: ${{ secrets.DASHBOARD_API_TOKEN }}
+          DASHBOARD_API_URL: ${{ vars.DASHBOARD_API_URL || secrets.DASHBOARD_API_URL || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -116,7 +118,7 @@ jobs:
           tar czf "$local_dir/bundle.tgz" deploy/k8s scripts
           python3 - "$local_dir/secrets.json" <<'PY'
           import base64, json, os, sys
-          names = ('DISCORD_TOKEN', 'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'SYNC_COMMANDS')
+          names = ('DISCORD_TOKEN', 'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'SYNC_COMMANDS', 'DASHBOARD_API_TOKEN', 'DASHBOARD_API_URL')
           values = {key: os.environ[key] for key in names}
           assert values['SYNC_COMMANDS'].lower() in ('1', '0', 'true', 'false', 'yes', 'no'), 'Invalid SYNC_COMMANDS'
           config = {'auths': {'ghcr.io': {'auth': base64.b64encode((os.environ['GHCR_USERNAME'] + ':' + os.environ['GHCR_PULL_TOKEN']).encode()).decode()}}}
