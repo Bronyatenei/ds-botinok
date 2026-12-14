@@ -26,6 +26,7 @@ if (!OAUTH_ID || !OAUTH_SECRET || !BOT_TOKEN || !API_TOKEN || !SESSION_SECRET) {
 
 const pool = mysql.createPool({
   uri: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
   connectionLimit: 5,
   maxIdle: 2,
   idleTimeout: 240000,

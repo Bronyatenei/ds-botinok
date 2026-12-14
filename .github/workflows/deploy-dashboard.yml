@@ -144,6 +144,7 @@ jobs:
               'NODE_ENV': 'production',
               'PORT': '3000',
               'DATABASE_URL': f"mysql://dsdashboard:{os.environ['DASHBOARD_DB_PASSWORD']}@ds-botinok-dashboard-db:3306/dsdashboard",
+              'DATABASE_SSL': 'true',
               'PUBLIC_BASE_URL': 'https://ds-botinok-dashboard.bronyatenei.site',
               'DISCORD_REDIRECT_URI': 'https://ds-botinok-dashboard.bronyatenei.site/api/auth/discord/callback',
               'COOKIE_SECURE': 'true',

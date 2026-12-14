@@ -116,4 +116,6 @@ curl -i https://ds-botinok-dashboard.bronyatenei.site/healthz
 
 Dashboard runtime uses `node:22-alpine` only as a runtime base; npm, npx и Corepack удаляются из финального image. Build tooling (`vite` и `@vitejs/plugin-react`) находится в `devDependencies` и удаляется командой `pnpm prune --prod` до копирования runtime layer.
 
+Dashboard-to-MySQL traffic enables MySQL TLS (`DATABASE_SSL=true`). The official MySQL entrypoint creates a per-database self-signed CA, so the Node client encrypts the in-cluster connection without trusting arbitrary public CAs; NetworkPolicy still limits the database to dashboard traffic only.
+
 The database image is pinned to `mysql:8.0.46-bookworm` and runs as UID 999. The official Docker Hub tag listing currently exposes MySQL 8.4 only in Oracle Linux variants, while the 8.0.46 Bookworm variant is available at [Docker Hub MySQL tags](https://hub.docker.com/_/mysql/tags?name=8.0.46). The inherited image contains `/usr/local/bin/gosu`; the Dockerfile replaces it with gosu v1.19 rebuilt from the official source using `golang:1.26.10-bookworm`, because the upstream gosu release was built with an older Go stdlib. The workflow scans both final images with Trivy before pushing; no image is deployed when a HIGH or CRITICAL finding remains.
