@@ -7,5 +7,5 @@ FROM mysql:8.0.46-bookworm
 RUN apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=gosu-builder /go/bin/gosu /usr/local/bin/gosu
+COPY --from=gosu-builder /gosu /usr/local/bin/gosu
 USER 999
