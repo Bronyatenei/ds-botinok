@@ -136,7 +136,7 @@ jobs:
             fi
           }
           trap cleanup EXIT
-          sed -i "s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g; s|DB_IMAGE_TAG_PLACEHOLDER|$DASHBOARD_DB_TAG|g" deploy/k8s/dashboard.yaml
+          sed -i "s|DB_IMAGE_TAG_PLACEHOLDER|$DASHBOARD_DB_TAG|g; s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g" deploy/k8s/dashboard.yaml
           tar czf "$local_dir/bundle.tgz" deploy/k8s/dashboard.yaml deploy/k8s/namespace.yaml scripts/allow-bot-image.py scripts/deploy-dashboard-remote.sh
           python3 - "$local_dir/secrets.json" <<'PY'
           import base64, json, os, sys
