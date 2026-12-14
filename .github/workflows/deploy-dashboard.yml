@@ -34,11 +34,11 @@ jobs:
       - name: Install dashboard dependencies
         run: |
           corepack enable
-          pnpm --dir dashboard install --frozen-lockfile
+          corepack pnpm@10.15.0 --dir dashboard install --frozen-lockfile
       - name: Dashboard tests and build
         run: |
-          pnpm --dir dashboard test
-          pnpm --dir dashboard build
+          corepack pnpm@10.15.0 --dir dashboard test
+          corepack pnpm@10.15.0 --dir dashboard build
       - name: Validate Python and shell syntax
         run: |
           python3 -m py_compile scripts/allow-bot-image.py

@@ -124,6 +124,7 @@ spec:
             runAsGroup: 999
             allowPrivilegeEscalation: false
             privileged: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           envFrom:
@@ -154,10 +155,18 @@ spec:
           volumeMounts:
             - name: mysql-data
               mountPath: /var/lib/mysql
+            - name: mysql-run
+              mountPath: /run/mysqld
+            - name: mysql-tmp
+              mountPath: /tmp
       volumes:
         - name: mysql-data
           persistentVolumeClaim:
             claimName: ds-botinok-dashboard-db
+        - name: mysql-run
+          emptyDir: {}
+        - name: mysql-tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
