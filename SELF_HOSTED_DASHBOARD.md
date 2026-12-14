@@ -111,3 +111,9 @@ curl -i https://ds-botinok-dashboard.bronyatenei.site/healthz
 ```
 
 Ожидается HTTP 200 и JSON `{"ok":true,"service":"dsboard"}`.
+
+## Container image security note
+
+Dashboard runtime uses `node:22-alpine` only as a runtime base; npm, npx и Corepack удаляются из финального image. Build tooling (`vite` и `@vitejs/plugin-react`) находится в `devDependencies` и удаляется командой `pnpm prune --prod` до копирования runtime layer.
+
+The database image is pinned to `mysql:8.0.46-bookworm` and runs as UID 999. The official Docker Hub tag listing currently exposes MySQL 8.4 only in Oracle Linux variants, while the 8.0.46 Bookworm variant is available at [Docker Hub MySQL tags](https://hub.docker.com/_/mysql/tags?name=8.0.46). The workflow scans both final images with Trivy before pushing; no image is deployed when a HIGH or CRITICAL finding remains.
