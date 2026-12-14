@@ -1,0 +1,44 @@
+name: Diagnose ds-botinok on k3s
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Configure SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
+      - name: Read runtime and admission diagnostics
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          ssh-keyscan -T 15 -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+          ssh -o BatchMode=yes -o ConnectTimeout=20 "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
+            set -u
+            export KUBECONFIG="$HOME/.kube/config"
+            echo '=== Deployment / ReplicaSets / Pods / PVC ==='
+            kubectl -n ds-botinok get deploy,rs,pods,pvc -o wide || true
+            echo '=== ReplicaSet admission errors ==='
+            kubectl -n ds-botinok describe rs -l app=ds-botinok || true
+            echo '=== Recent namespace events ==='
+            kubectl -n ds-botinok get events --sort-by=.lastTimestamp | tail -60 || true
+            echo '=== Pod details ==='
+            kubectl -n ds-botinok describe pods -l app=ds-botinok || true
+            echo '=== Bot logs ==='
+            kubectl -n ds-botinok logs -l app=ds-botinok --tail=100 --prefix || true
+            echo '=== Trusted registry rule ==='
+            kubectl get clusterpolicy zero-trust-baseline -o jsonpath='{.spec.rules[?(@.name=="require-trusted-registry")].validate}' || true
+            echo
+            echo '=== StorageClasses ==='
+            kubectl get storageclass || true
+          REMOTE
