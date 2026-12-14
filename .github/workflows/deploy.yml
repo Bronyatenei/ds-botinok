@@ -1,0 +1,109 @@
+name: Build and deploy Discord bot
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/bronyatenei/ds-botinok
+  NAMESPACE: ds-botinok
+
+jobs:
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+
+  build-and-deploy:
+    name: Build, push and deploy
+    needs: security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image
+        run: docker build --tag "$IMAGE:${GITHUB_SHA}" .
+      - name: Scan image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+      - name: Push image
+        run: docker push "$IMAGE:${GITHUB_SHA}"
+      - name: Configure SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
+      - name: Deploy to k3s
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          SYNC_COMMANDS: ${{ secrets.SYNC_COMMANDS }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+          sed -i "s|IMAGE_TAG_PLACEHOLDER|${GITHUB_SHA}|g" deploy/k8s/deployment.yaml
+          tar czf /tmp/ds-botinok-k8s.tgz deploy/k8s
+          scp /tmp/ds-botinok-k8s.tgz "$SERVER_USER@$SERVER_HOST:/tmp/"
+          ssh "$SERVER_USER@$SERVER_HOST" 'set -eu
+            rm -rf /tmp/ds-botinok-k8s
+            mkdir -p /tmp/ds-botinok-k8s
+            tar xzf /tmp/ds-botinok-k8s.tgz -C /tmp/ds-botinok-k8s
+            export KUBECONFIG="$HOME/.kube/config"
+            kubectl apply -f /tmp/ds-botinok-k8s/deploy/k8s/namespace.yaml
+          '
+          printf '%s\n' \
+            "DISCORD_TOKEN=$DISCORD_TOKEN" \
+            "TWITCH_CLIENT_ID=$TWITCH_CLIENT_ID" \
+            "TWITCH_CLIENT_SECRET=$TWITCH_CLIENT_SECRET" \
+            "SYNC_COMMANDS=${SYNC_COMMANDS:-false}" \
+            > /tmp/ds-botinok.env
+          scp /tmp/ds-botinok.env "$SERVER_USER@$SERVER_HOST:/tmp/"
+          ssh "$SERVER_USER@$SERVER_HOST" "set -eu
+            export KUBECONFIG=\"\$HOME/.kube/config\"
+            kubectl -n $NAMESPACE create secret generic ds-botinok-secrets --from-env-file=/tmp/ds-botinok.env --dry-run=client -o yaml | kubectl apply -f -
+            kubectl -n $NAMESPACE create secret docker-registry ghcr-pull-secret --docker-server=ghcr.io --docker-username=\"$GHCR_USERNAME\" --docker-password=\"$GHCR_PULL_TOKEN\" --dry-run=client -o yaml | kubectl apply -f -
+            rm -f /tmp/ds-botinok.env /tmp/ds-botinok-k8s.tgz
+            kubectl -n $NAMESPACE apply -f /tmp/ds-botinok-k8s/deploy/k8s/deployment.yaml -f /tmp/ds-botinok-k8s/deploy/k8s/network-policy.yaml
+            kubectl -n $NAMESPACE rollout status deployment/ds-botinok --timeout=180s
+          "
