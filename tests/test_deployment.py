@@ -38,6 +38,11 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual([op['op'] for op in ops], ['test', 'test', 'replace'])
         self.assertEqual(ops[-1]['value'], allow_image.UPDATED)
 
+    def test_migrate_legacy_dashboard_db_allowlist(self):
+        ops = allow_image.make_patch(sample_policy(allow_image.LEGACY_UPDATED))
+        self.assertEqual([op['op'] for op in ops], ['test', 'test', 'replace'])
+        self.assertEqual(ops[-1]['value'], allow_image.UPDATED)
+
     def test_refuse_changed_policy(self):
         with self.assertRaises(AssertionError):
             allow_image.make_patch(sample_policy('{{ true }}'))
