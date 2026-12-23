@@ -785,6 +785,7 @@ async def role_cmd(interaction: discord.Interaction, nick: str, role: discord.Ro
 
 @twitch_group.command(name="list", description="Список отслеживаемых стримеров")
 async def list_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
     cur = await bot.db.execute(
         "SELECT twitch_id, login, display_name, color, channel_id, ping_role_id, live_role_id, live_member_id "
         "FROM streamers WHERE guild_id=? ORDER BY login",
@@ -792,17 +793,29 @@ async def list_cmd(interaction: discord.Interaction):
     )
     rows = await cur.fetchall()
     if not rows:
-        return await interaction.response.send_message("Список пуст. Добавь стримера: `/twitch add`", ephemeral=True)
+        return await interaction.followup.send("Список пуст. Добавь стримера: `/twitch add`")
+    live_cur = await bot.db.execute(
+        "SELECT twitch_id FROM live_notifications WHERE guild_id=?", (interaction.guild_id,)
+    )
+    live_ids = {r["twitch_id"] for r in await live_cur.fetchall()}
     lines = []
     for r in rows:
-        live = "🔴" if await is_live_now(interaction.guild_id, r["twitch_id"]) else "⚫"
+        live = "🔴" if r["twitch_id"] in live_ids else "⚫"
         ch = f" → <#{r['channel_id']}>" if r["channel_id"] else ""
         role = f" · <@&{r['ping_role_id']}>" if r["ping_role_id"] else ""
         lrole = f" · 🎭<@&{r['live_role_id']}><@{r['live_member_id']}>" if r["live_role_id"] and r["live_member_id"] else ""
         lines.append(f"{live} **{r['display_name']}** `#{r['color']:06X}`{ch}{role}{lrole}")
-    await interaction.response.send_message(
-        "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-    )
+    chunks = []
+    current = ""
+    for line in lines:
+        if current and len(current) + len(line) + 1 > 1900:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n{line}".strip()
+    if current:
+        chunks.append(current)
+    for chunk in chunks:
+        await interaction.followup.send(chunk, allowed_mentions=discord.AllowedMentions.none())
 
 
 
