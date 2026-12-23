@@ -783,6 +783,44 @@ async def role_cmd(interaction: discord.Interaction, nick: str, role: discord.Ro
     )
 
 
+class StreamerListView(discord.ui.View):
+    def __init__(self, pages: list[str], owner_id: int):
+        super().__init__(timeout=300)
+        self.pages = pages
+        self.owner_id = owner_id
+        self.page = 0
+        self._update_buttons()
+
+    def _update_buttons(self):
+        self.previous.disabled = self.page == 0
+        self.next.disabled = self.page == len(self.pages) - 1
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "Эти кнопки доступны только тому, кто вызвал `/twitch list`.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self):
+        self.previous.disabled = True
+        self.next.disabled = True
+
+    @discord.ui.button(label="Назад", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.page -= 1
+        self._update_buttons()
+        await interaction.response.edit_message(content=self.pages[self.page], view=self)
+
+    @discord.ui.button(label="Вперёд", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.page += 1
+        self._update_buttons()
+        await interaction.response.edit_message(content=self.pages[self.page], view=self)
+
+
 @twitch_group.command(name="list", description="Список отслеживаемых стримеров")
 async def list_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -793,7 +831,9 @@ async def list_cmd(interaction: discord.Interaction):
     )
     rows = await cur.fetchall()
     if not rows:
-        return await interaction.followup.send("Список пуст. Добавь стримера: `/twitch add`")
+        return await interaction.followup.send(
+            "Список пуст. Добавь стримера: `/twitch add`", ephemeral=True
+        )
     live_cur = await bot.db.execute(
         "SELECT twitch_id FROM live_notifications WHERE guild_id=?", (interaction.guild_id,)
     )
@@ -814,8 +854,13 @@ async def list_cmd(interaction: discord.Interaction):
         current = f"{current}\n{line}".strip()
     if current:
         chunks.append(current)
-    for chunk in chunks:
-        await interaction.followup.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+    view = StreamerListView(chunks, interaction.user.id) if len(chunks) > 1 else None
+    await interaction.followup.send(
+        chunks[0],
+        ephemeral=True,
+        view=view,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 
